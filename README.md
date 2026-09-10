@@ -70,6 +70,3 @@ The host app stores settings in `~/Library/Application Support/Notionist/setting
 - Data is sent to the [Notion API](https://developers.notion.com/) only when refreshing your task list.
 - If a token was ever committed by mistake, revoke it in Notion and create a new integration secret.
 
-## License
-
-[MIT](LICENSE)
