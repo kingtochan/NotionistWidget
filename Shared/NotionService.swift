@@ -1,302 +1,262 @@
 import Foundation
 
 struct NotionService {
+    private static let apiVersion = "2025-09-03"
+
     enum ServiceError: LocalizedError {
-        case invalidURL
+        case invalidSource
+        case missingDataSource
         case invalidResponse(statusCode: Int, message: String?)
-        case invalidResponsePayload
+        case invalidPayload
 
         var errorDescription: String? {
             switch self {
-            case .invalidURL:
-                return "The Notion database ID is invalid."
+            case .invalidSource:
+                return "Enter a valid Notion database URL, data source URL, or ID."
+            case .missingDataSource:
+                return "This database does not contain a usable data source."
             case let .invalidResponse(statusCode, message):
-                let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let trimmed, !trimmed.isEmpty {
-                    return "Notion returned \(statusCode): \(trimmed)"
-                }
-                return "Notion returned HTTP \(statusCode)."
-            case .invalidResponsePayload:
-                return "The Notion response could not be read."
+                let detail = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return detail.isEmpty ? "Notion returned HTTP \(statusCode)." : "Notion: \(detail)"
+            case .invalidPayload:
+                return "Notion returned data that Notionist could not read."
             }
         }
     }
 
-    func fetchTimelineItems(token: String, databaseId: String, notionAPIVersion: String) async throws -> [TimelineItem] {
-        guard let url = URL(string: "https://api.notion.com/v1/databases/\(databaseId)/query") else {
-            throw ServiceError.invalidURL
+    func fetchTimelineItems(settings: AppSettings) async throws -> [TimelineItem] {
+        let settings = settings.normalized
+        guard settings.isConfigured else { throw ServiceError.invalidSource }
+
+        let dataSourceID = try await resolveDataSourceID(
+            from: settings.source,
+            token: settings.token
+        )
+        return try await queryDataSource(id: dataSourceID, token: settings.token)
+    }
+
+    private func resolveDataSourceID(from source: String, token: String) async throws -> String {
+        let identifier = NotionIdentifier.clean(source)
+        guard identifier.range(of: "(?i)^[0-9a-f-]{32,36}$", options: .regularExpression) != nil else {
+            throw ServiceError.invalidSource
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.addValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.addValue(notionAPIVersion, forHTTPHeaderField: "Notion-Version")
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(NotionQueryRequest(sorts: [NotionSort(timestamp: "created_time", direction: "ascending")]))
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw ServiceError.invalidResponsePayload
-        }
-
-        guard (200...299).contains(httpResponse.statusCode) else {
-            let apiError = try? JSONDecoder().decode(NotionAPIError.self, from: data)
-            let fallbackMessage = String(data: data, encoding: .utf8)
-            throw ServiceError.invalidResponse(
-                statusCode: httpResponse.statusCode,
-                message: apiError?.message ?? fallbackMessage
-            )
-        }
-
-        let decoded = try JSONDecoder().decode(NotionQueryResponse.self, from: data)
-        return decoded.results.compactMap { page in
-            let title = page.properties.preferredTitleText() ?? "Untitled"
-
-            let itemDate: Date?
-            if
-                let raw = page.properties.preferredDateStart(),
-                let parsed = Self.parseNotionDate(raw)
-            {
-                itemDate = parsed
-            } else {
-                itemDate = nil
+        do {
+            let data = try await request(path: "databases/\(identifier)", method: "GET", token: token)
+            let database = try JSONDecoder().decode(NotionDatabase.self, from: data)
+            guard let source = database.dataSources.first?.id, !source.isEmpty else {
+                throw ServiceError.missingDataSource
             }
+            return source
+        } catch let error as ServiceError {
+            guard case .invalidResponse(statusCode: 404, message: _) = error else { throw error }
+            // A copied data-source ID is also accepted; it cannot be retrieved as a database.
+            return identifier
+        }
+    }
 
-            let status = page.properties.preferredStatusName()
+    private func queryDataSource(id: String, token: String) async throws -> [TimelineItem] {
+        let body = try JSONEncoder().encode(NotionQueryRequest(pageSize: 100))
+        let data = try await request(
+            path: "data_sources/\(id)/query",
+            method: "POST",
+            body: body,
+            token: token
+        )
+        let response = try JSONDecoder().decode(NotionQueryResponse.self, from: data)
 
-            return TimelineItem(id: page.id, name: title, date: itemDate, status: status)
+        return response.results.compactMap { page in
+            let title = page.properties.preferredTitleText() ?? "Untitled"
+            let date = page.properties.preferredDateStart().flatMap(Self.parseNotionDate)
+            return TimelineItem(
+                id: page.id,
+                name: title,
+                date: date,
+                status: page.properties.preferredStatusName()
+            )
         }
         .sorted(by: Self.compareTimelineItems)
     }
 
+    private func request(path: String, method: String, body: Data? = nil, token: String) async throws -> Data {
+        guard let url = URL(string: "https://api.notion.com/v1/\(path)") else {
+            throw ServiceError.invalidSource
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(Self.apiVersion, forHTTPHeaderField: "Notion-Version")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw ServiceError.invalidPayload }
+        guard (200 ... 299).contains(response.statusCode) else {
+            let apiError = try? JSONDecoder().decode(NotionAPIError.self, from: data)
+            throw ServiceError.invalidResponse(statusCode: response.statusCode, message: apiError?.message)
+        }
+        return data
+    }
+
     /// Dated rows first (chronological); undated rows last (by name).
-    private static func compareTimelineItems(_ a: TimelineItem, _ b: TimelineItem) -> Bool {
-        switch (a.date, b.date) {
-        case let (d1?, d2?):
-            return d1 < d2
-        case (_?, nil):
-            return true
-        case (nil, _?):
-            return false
-        case (nil, nil):
-            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+    private static func compareTimelineItems(_ lhs: TimelineItem, _ rhs: TimelineItem) -> Bool {
+        switch (lhs.date, rhs.date) {
+        case let (left?, right?): return left < right
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
     }
 
-    /// Notion sends `start` as full ISO 8601 or as calendar date `yyyy-MM-dd`.
-    /// Default `ISO8601DateFormatter()` rejects date-only strings and would become “today”.
     private static func parseNotionDate(_ raw: String) -> Date? {
-        if let d = isoDateTimeFractional.date(from: raw) { return d }
-        if let d = isoDateTime.date(from: raw) { return d }
-        if let d = isoDateOnly.date(from: raw) { return d }
-        let trimmed = String(raw.prefix(10))
-        return calendarDayFormatter.date(from: trimmed)
+        if let date = isoDateTimeFractional.date(from: raw) { return date }
+        if let date = isoDateTime.date(from: raw) { return date }
+        if let date = isoDateOnly.date(from: raw) { return date }
+        return calendarDayFormatter.date(from: String(raw.prefix(10)))
     }
 
     private static let isoDateTimeFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
     }()
 
     private static let isoDateTime: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
     }()
 
     private static let isoDateOnly: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withFullDate]
-        return f
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate]
+        return formatter
     }()
 
     private static let calendarDayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        f.dateFormat = "yyyy-MM-dd"
-        return f
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
     }()
 }
 
-private struct NotionQueryRequest: Codable {
-    let sorts: [NotionSort]
+extension Error {
+    var userMessage: String {
+        (self as? LocalizedError)?.errorDescription ?? localizedDescription
+    }
 }
 
-private struct NotionSort: Codable {
-    let timestamp: String
-    let direction: String
+private struct NotionDatabase: Decodable {
+    let dataSources: [NotionDataSource]
+
+    enum CodingKeys: String, CodingKey {
+        case dataSources = "data_sources"
+    }
 }
 
-private struct NotionQueryResponse: Codable {
+private struct NotionDataSource: Decodable {
+    let id: String
+}
+
+private struct NotionQueryRequest: Encodable {
+    let pageSize: Int
+
+    enum CodingKeys: String, CodingKey {
+        case pageSize = "page_size"
+    }
+}
+
+private struct NotionQueryResponse: Decodable {
     let results: [NotionPage]
 }
 
-private struct NotionAPIError: Codable {
-    let code: String?
+private struct NotionAPIError: Decodable {
     let message: String?
 }
 
-private struct NotionPage: Codable {
+private struct NotionPage: Decodable {
     let id: String
     let properties: [String: NotionProperty]
 }
 
-private enum NotionProperty: Codable {
+private enum NotionProperty: Decodable {
     case title([NotionTitle])
     case date(NotionDate?)
     case select(NotionSelect?)
     case status(NotionSelect?)
     case unsupported
 
-    enum CodingKeys: String, CodingKey {
-        case type
-        case title
-        case date
-        case select
-        case status
+    private enum CodingKeys: String, CodingKey {
+        case type, title, date, select, status
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let type = try container.decode(String.self, forKey: .type)
-
-        switch type {
-        case "title":
-            let titles = try container.decode([NotionTitle].self, forKey: .title)
-            self = .title(titles)
-        case "date":
-            let date = try container.decodeIfPresent(NotionDate.self, forKey: .date)
-            self = .date(date)
-        case "select":
-            let select = try container.decodeIfPresent(NotionSelect.self, forKey: .select)
-            self = .select(select)
-        case "status":
-            let status = try container.decodeIfPresent(NotionSelect.self, forKey: .status)
-            self = .status(status)
-        default:
-            self = .unsupported
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .title(let titles):
-            try container.encode("title", forKey: .type)
-            try container.encode(titles, forKey: .title)
-        case .date(let date):
-            try container.encode("date", forKey: .type)
-            try container.encode(date, forKey: .date)
-        case .select(let select):
-            try container.encode("select", forKey: .type)
-            try container.encode(select, forKey: .select)
-        case .status(let status):
-            try container.encode("status", forKey: .type)
-            try container.encode(status, forKey: .status)
-        case .unsupported:
-            try container.encode("unsupported", forKey: .type)
+        switch try container.decode(String.self, forKey: .type) {
+        case "title": self = .title(try container.decode([NotionTitle].self, forKey: .title))
+        case "date": self = .date(try container.decodeIfPresent(NotionDate.self, forKey: .date))
+        case "select": self = .select(try container.decodeIfPresent(NotionSelect.self, forKey: .select))
+        case "status": self = .status(try container.decodeIfPresent(NotionSelect.self, forKey: .status))
+        default: self = .unsupported
         }
     }
 }
 
-private struct NotionTitle: Codable {
+private struct NotionTitle: Decodable {
     let plainText: String
 
-    enum CodingKeys: String, CodingKey {
-        case plainText = "plain_text"
-    }
+    enum CodingKeys: String, CodingKey { case plainText = "plain_text" }
 }
 
-private struct NotionDate: Codable {
-    let start: String?
-}
-
-private struct NotionSelect: Codable {
-    let name: String?
-}
+private struct NotionDate: Decodable { let start: String? }
+private struct NotionSelect: Decodable { let name: String? }
 
 private extension NotionProperty {
     var titleText: String? {
-        guard case let .title(titleItems) = self else { return nil }
-        let joined = titleItems
-            .map(\.plainText)
-            .joined()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return joined.isEmpty ? nil : joined
+        guard case let .title(parts) = self else { return nil }
+        let text = parts.map(\.plainText).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 
     var dateStart: String? {
-        guard case let .date(dateObject) = self else { return nil }
-        return dateObject?.start?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard case let .date(value) = self else { return nil }
+        return value?.start?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var statusName: String? {
+        let name: String?
         switch self {
-        case let .select(select):
-            return select?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        case let .status(status):
-            return status?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        default:
-            return nil
+        case let .select(value): name = value?.name
+        case let .status(value): name = value?.name
+        default: name = nil
         }
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed?.isEmpty == false ? trimmed : nil
     }
 
-    var isTitle: Bool {
-        if case .title = self {
-            return true
-        }
-        return false
-    }
-
-    var isDate: Bool {
-        if case .date = self {
-            return true
-        }
-        return false
-    }
-
+    var isTitle: Bool { if case .title = self { return true }; return false }
+    var isDate: Bool { if case .date = self { return true }; return false }
     var isStatusLike: Bool {
-        switch self {
-        case .select, .status:
-            return true
-        default:
-            return false
-        }
+        switch self { case .select, .status: return true; default: return false }
     }
 }
 
 private extension Dictionary where Key == String, Value == NotionProperty {
     func preferredTitleText() -> String? {
-        if let exact = self["Name"]?.titleText {
-            return exact
-        }
-
-        return values
-            .first(where: \.isTitle)?
-            .titleText
+        self["Name"]?.titleText ?? values.first(where: \.isTitle)?.titleText
     }
 
     func preferredDateStart() -> String? {
-        if let exact = self["Date"]?.dateStart, !exact.isEmpty {
-            return exact
-        }
-
-        return values
-            .first(where: \.isDate)?
-            .dateStart
+        if let exact = self["Date"]?.dateStart, !exact.isEmpty { return exact }
+        return values.first(where: \.isDate)?.dateStart
     }
 
     func preferredStatusName() -> String? {
-        if let exact = self["Status"]?.statusName, !exact.isEmpty {
-            return exact
-        }
-
-        return values
-            .first(where: \.isStatusLike)?
-            .statusName
+        if let exact = self["Status"]?.statusName, !exact.isEmpty { return exact }
+        return values.first(where: \.isStatusLike)?.statusName
     }
 }

@@ -18,9 +18,20 @@
   <string>1.0</string>
   <key>CFBundleVersion</key>
   <string>1</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
-  <key>NSPrincipalClass</key>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.notionistwidget.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>notionist</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSPrincipalClass</key>
   <string>NSApplication</string>
 </dict>
 </plist>

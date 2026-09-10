@@ -1,213 +1,295 @@
 import SwiftUI
 import WidgetKit
-#if canImport(AppKit)
-import AppKit
-#endif
 
 @main
 struct NotionistWidgetApp: App {
+    @StateObject private var settings = SettingsStore()
+
     var body: some Scene {
-        WindowGroup("Notionist Widget") {
-            SetupView()
+        WindowGroup("Notionist") {
+            AppView()
+                .environmentObject(settings)
         }
-        .defaultSize(width: 620, height: 540)
+        .defaultSize(width: 760, height: 560)
     }
 }
 
-struct SetupView: View {
-    private let config = WidgetConfigLoader.load()
-    private let widgetKind = "NotionistWidget"
-    @State private var copiedExample = false
-    @State private var connectionMessage: String?
-    @State private var isTestingConnection = false
+@MainActor
+final class SettingsStore: ObservableObject {
+    @Published private(set) var value = AppSettingsRepository.load()
+    @Published private(set) var revision = UUID()
+
+    func save(_ settings: AppSettings) {
+        value = settings.normalized
+        AppSettingsRepository.save(value)
+        revision = UUID()
+        WidgetCenter.shared.reloadTimelines(ofKind: NotionistWidgetKind.value)
+    }
+
+    func clear() {
+        AppSettingsRepository.clear()
+        value = AppSettings()
+        revision = UUID()
+        WidgetCenter.shared.reloadTimelines(ofKind: NotionistWidgetKind.value)
+    }
+}
+
+private enum AppSection: Hashable {
+    case tasks
+    case settings
+}
+
+struct AppView: View {
+    @State private var section: AppSection = .tasks
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Notionist Widget")
-                        .font(.largeTitle.bold())
-                    Text("This app is the container for the widget. Configure `widget-config.json`, build from Xcode, launch the built app once, then add the widget from macOS.")
+        TabView(selection: $section) {
+            DashboardView(showSettings: { section = .settings })
+                .tabItem { Label("Tasks", systemImage: "checklist") }
+                .tag(AppSection.tasks)
+
+            SettingsView(didSave: { section = .tasks })
+                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tag(AppSection.settings)
+        }
+        .padding(20)
+        .onOpenURL { _ in
+            section = .settings
+        }
+    }
+}
+
+@MainActor
+final class TaskListViewModel: ObservableObject {
+    enum State {
+        case idle
+        case loading
+        case loaded([TimelineItem], Date)
+        case failed(String)
+    }
+
+    @Published private(set) var state: State = .idle
+
+    func load(using settings: AppSettings) async {
+        guard settings.isConfigured else {
+            state = .idle
+            return
+        }
+
+        state = .loading
+        do {
+            let items = try await NotionService().fetchTimelineItems(settings: settings)
+            state = .loaded(items, Date())
+        } catch {
+            state = .failed(error.userMessage)
+        }
+    }
+}
+
+struct DashboardView: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @StateObject private var model = TaskListViewModel()
+    let showSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            header
+
+            if !settings.value.isConfigured {
+                WelcomeView(showSettings: showSettings)
+            } else {
+                taskContent
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: settings.revision) {
+            await model.load(using: settings.value)
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center) {
+            HStack(spacing: 12) {
+                Image(systemName: "checklist")
+                    .font(.title2)
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.value.title)
+                        .font(.title.bold())
+                    Text("Your upcoming Notion work, in one place.")
                         .foregroundStyle(.secondary)
                 }
-
-                GroupBox("Bundled Configuration") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("These values are from the config bundled into this build of the app.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        configRow("Widget Title", value: config.widget.title)
-                        configRow("Database ID", value: maskedValue(config.notion.databaseId))
-                        configRow("API Version", value: config.notion.apiVersion)
-                        configRow("Background Color", value: config.widget.backgroundColor)
-                        configRow("Text Color", value: config.widget.textColor ?? "white")
-                        configRow("Medium Items", value: "\(config.widget.maxItemsMedium)")
-                        configRow("Large Items", value: "\(config.widget.maxItemsLarge)")
-                        configRow("List Style", value: config.widget.listStyle.rawValue)
-                        configRow("Token", value: maskedValue(config.notion.token))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                GroupBox("How To Update") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("1. Edit `Config/widget-config.json` in the project.")
-                        Text("2. Put in your Notion token, database ID, and display options.")
-                        Text("3. Open the project in Xcode and leave signing as `Sign to Run Locally`.")
-                        Text("4. Build and run the `NotionistWidgetApp` target once.")
-                        Text("5. Move the built app to `/Applications` and launch it once from there.")
-                        Text("6. Add or refresh the widget on your desktop.")
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                GroupBox("Widget Registration") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("No Apple Developer team is required for the default local build flow.")
-                        Text("This project is configured for Xcode's local `Sign to Run Locally` signing.")
-                        Text("For the widget to appear in Edit Widgets, use the Xcode-built app and launch it once from `/Applications` after copying it there.")
-                        Text("A compile-only build made with `CODE_SIGNING_ALLOWED=NO` is useful for verification, but macOS may not register its widget extension for the gallery.")
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                GroupBox("Connection Check") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Use this to confirm the installed app can read the bundled config and fetch rows from Notion.")
-                            .foregroundStyle(.secondary)
-
-                        HStack(spacing: 12) {
-                            Button(isTestingConnection ? "Testing..." : "Test Notion Fetch") {
-                                testConnection()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(isTestingConnection)
-
-                            if let connectionMessage {
-                                Text(connectionMessage)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                HStack(spacing: 12) {
-                    Button("Reload Widget") {
-                        WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
-                        WidgetCenter.shared.reloadAllTimelines()
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button("Copy Template JSON") {
-                        copyExampleJSON()
-                    }
-                    .buttonStyle(.bordered)
-
-                    if copiedExample {
-                        Text("Copied")
-                            .foregroundStyle(.green)
-                    }
-                }
             }
-            .padding(24)
+
+            Spacer()
+
+            if settings.value.isConfigured {
+                Button {
+                    Task { await model.load(using: settings.value) }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .disabled(isLoading)
+            }
         }
     }
 
     @ViewBuilder
-    private func configRow(_ label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func copyExampleJSON() {
-        guard let example = WidgetConfigLoader.exampleJSONTemplate() else { return }
-        #if canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(example, forType: .string)
-        #endif
-        copiedExample = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            copiedExample = false
-        }
-    }
-
-    private func testConnection() {
-        let notion = config.notion
-        let missingConfig =
-            notion.token.isEmpty || notion.databaseId.isEmpty
-            || notion.token == "YOUR_NOTION_TOKEN_HERE"
-            || notion.databaseId == "YOUR_DATABASE_ID_HERE"
-
-        guard !missingConfig else {
-            connectionMessage = "Bundled config still has placeholder values."
-            return
-        }
-
-        isTestingConnection = true
-        connectionMessage = nil
-
-        Task {
-            do {
-                let items = try await NotionService().fetchTimelineItems(
-                    token: notion.token,
-                    databaseId: notion.databaseId,
-                    notionAPIVersion: notion.apiVersion
+    private var taskContent: some View {
+        switch model.state {
+        case .idle, .loading:
+            ProgressView("Loading tasks…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case let .failed(message):
+            ContentUnavailableView(
+                "Couldn’t load your tasks",
+                systemImage: "exclamationmark.triangle",
+                description: Text(message)
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case let .loaded(items, date):
+            if items.isEmpty {
+                ContentUnavailableView(
+                    "No tasks found",
+                    systemImage: "tray",
+                    description: Text("The connected source does not contain any readable rows yet.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("\(items.count) item\(items.count == 1 ? "" : "s")")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text("Updated \(date, style: .relative)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
 
-                let mediumSummary = widgetDisplaySummary(for: items, limit: config.widget.maxItemsMedium)
-                let largeSummary = widgetDisplaySummary(for: items, limit: config.widget.maxItemsLarge)
-
-                await MainActor.run {
-                    connectionMessage = "Fetched \(items.count) row(s). Medium widget: \(mediumSummary). Large widget: \(largeSummary)."
-                    isTestingConnection = false
-                }
-                WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
-                WidgetCenter.shared.reloadAllTimelines()
-            } catch {
-                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                await MainActor.run {
-                    connectionMessage = message
-                    isTestingConnection = false
+                    List(items) { item in
+                        TaskRow(item: item)
+                    }
+                    .listStyle(.inset(alternatesRowBackgrounds: true))
                 }
             }
         }
     }
 
-    private func displayValue(_ value: String) -> String {
-        value.isEmpty ? "Not set" : value
+    private var isLoading: Bool {
+        if case .loading = model.state { return true }
+        return false
+    }
+}
+
+struct WelcomeView: View {
+    let showSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 34))
+                .foregroundStyle(.tint)
+            Text("Connect Notion once, then just use the app.")
+                .font(.title2.bold())
+            Text("Paste your integration token and the database URL. Notionist discovers the source automatically and keeps both this app and its desktop widget current.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Connect Notion", action: showSettings)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct TaskRow: View {
+    let item: TimelineItem
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(item.date.map(isOverdue(_:)) == true ? Color.orange : Color.accentColor)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name)
+                    .font(.body.weight(.medium))
+                Text(metadata)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 3)
     }
 
-    private func widgetDisplaySummary(for items: [TimelineItem], limit: Int) -> String {
-        let startOfToday = Calendar.current.startOfDay(for: Date())
-        let clampedLimit = max(1, limit)
-        let upcomingOrUndated = items.filter { item in
-            guard let date = item.date else { return true }
-            return date >= startOfToday
-        }
-
-        if !upcomingOrUndated.isEmpty {
-            let shownCount = min(clampedLimit, upcomingOrUndated.count)
-            return "shows \(shownCount) upcoming/undated item(s)"
-        }
-
-        let shownCount = min(clampedLimit, items.count)
-        if shownCount > 0 {
-            return "shows \(shownCount) recent past item(s)"
-        }
-        return "shows no items"
+    private var metadata: String {
+        [item.date.map(shortDate), item.status]
+            .compactMap { $0 }
+            .joined(separator: "  •  ")
     }
 
-    private func maskedValue(_ value: String) -> String {
-        guard !value.isEmpty else { return "Not set" }
-        guard value.count > 8 else { return String(repeating: "•", count: value.count) }
-        return "\(value.prefix(4))••••\(value.suffix(4))"
+    private func shortDate(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    }
+
+    private func isOverdue(_ date: Date) -> Bool {
+        date < Calendar.current.startOfDay(for: .now)
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @State private var draft = AppSettings()
+    @State private var loadedDraft = false
+    let didSave: () -> Void
+
+    var body: some View {
+        Form {
+            Section("Notion connection") {
+                SecureField("Integration token", text: $draft.token)
+                TextField("Database or data source URL / ID", text: $draft.source)
+                Text("Share the database with your integration in Notion, then paste the database URL or ID here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Display") {
+                TextField("List title", text: $draft.title)
+            }
+
+            Section {
+                HStack {
+                    Button("Save and refresh") {
+                        settings.save(draft)
+                        draft = settings.value
+                        didSave()
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Clear connection", role: .destructive) {
+                        settings.clear()
+                        draft = AppSettings()
+                    }
+                    .disabled(!settings.value.isConfigured)
+                }
+            }
+
+            Section("Before you connect") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. Create an internal integration in Notion.")
+                    Text("2. Open your database’s Connections menu and add that integration.")
+                    Text("3. Paste the token and database URL above.")
+                    Link("Open Notion integrations", destination: URL(string: "https://www.notion.so/my-integrations")!)
+                }
+                .font(.callout)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            guard !loadedDraft else { return }
+            draft = settings.value
+            loadedDraft = true
+        }
     }
 }

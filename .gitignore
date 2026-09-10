@@ -1,13 +1,45 @@
-*.app
-*.appex
-xcuserdata/
-*.xcuserstate
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Xcode
 *.xccheckout
 *.xcscmblueprint
+*.xcuserstate
+xcuserdata/
 DerivedData/
 build/
 .build/
 .signed-build/
 *.moved-aside
-.DS_Store
+*.dSYM
+
+# Prebuilt bundles (except the shipped release app)
+*.app
+!App/
+!App/Notionist.app/
+!App/Notionist.app/**
+*.appex
+
+# Local secrets and user data — never commit these
+settings.json
+**/settings.json
+Config/
+widget-config.json
+.env
+.env.*
+*.pem
+*.p12
+secrets/
+credentials/
+
+# Archives
 NotionistWidget-v*.zip
+*.zip
+
+# Editor / tooling noise
+.Rhistory
+*.swp
+*~
