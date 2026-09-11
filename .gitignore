@@ -16,13 +16,6 @@ build/
 *.moved-aside
 *.dSYM
 
-# Prebuilt bundles (except the shipped release app)
-*.app
-!App/
-!App/Notionist.app/
-!App/Notionist.app/**
-*.appex
-
 # Local secrets and user data — never commit these
 settings.json
 **/settings.json
@@ -37,7 +30,6 @@ credentials/
 
 # Archives
 NotionistWidget-v*.zip
-*.zip
 
 # Editor / tooling noise
 .Rhistory
