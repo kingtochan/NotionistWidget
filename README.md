@@ -6,7 +6,7 @@ Connect once in the app — no JSON files to edit, no rebuilds to switch databas
 
 ## Quick start
 
-The repository includes a ready-to-run universal app at [`App/Notionist.app`](App/Notionist.app). It runs on macOS 14 or later on Apple silicon and Intel Macs; Xcode is not required.
+The repository includes a ready-to-run universal app at [`App/Notionist.zip`](App/Notionist.zip). It runs on macOS 14 or later on Apple silicon and Intel Macs; Xcode is not required.
 
 1. Open Notionist directly.
 
