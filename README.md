@@ -47,6 +47,12 @@ chmod +x scripts/build-release.sh
 ./scripts/build-release.sh
 ```
 
+To retain registry for the widget to function normally after release, archive it:
+
+```sh
+ditto -c -k --keepParent App/Notionist.app App/Notionist.zip
+```
+
 This script handles ad-hoc signing after stripping macOS extended attributes, which can otherwise break universal Release builds checked out from GitHub or iCloud.
 
 ## Project layout
