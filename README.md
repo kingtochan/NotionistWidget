@@ -8,12 +8,20 @@ Connect once in the app — no JSON files to edit, no rebuilds to switch databas
 
 The repository includes a ready-to-run universal app at [`App/Notionist.app`](App/Notionist.app). It runs on macOS 14 or later on Apple silicon and Intel Macs; Xcode is not required.
 
-1. Open `App/Notionist.app`.
-2. If macOS blocks the first launch, Control-click the app, choose **Open**, then confirm **Open**. The bundle is ad-hoc signed for local use, not notarized with a paid Apple Developer certificate.
-3. Create an internal integration at [Notion integrations](https://www.notion.so/my-integrations) and copy its token.
-4. In Notion, open your database, choose **Connections**, and add that integration.
-5. In Notionist, open **Settings**, paste the token and database URL (or ID), then choose **Save and refresh**.
-6. Optionally add **Notionist** from macOS **Edit Widgets**.
+1. Open Notionist directly.
+
+```sh
+ditto -x -k App/Notionist.zip App/.
+xattr -cr App/Notionist.app
+lsregister -f App/Notionist.app
+open App/Notionist.app
+```
+
+3. If macOS blocks the first launch, Control-click the app, choose **Open**, then confirm **Open**. The bundle is ad-hoc signed for local use, not notarized with a paid Apple Developer certificate.
+4. Create an internal integration at [Notion integrations](https://www.notion.so/my-integrations) and copy its token.
+5. In Notion, open your database, choose **Connections**, and add that integration.
+6. In Notionist, open **Settings**, paste the token and database URL (or ID), then choose **Save and refresh**.
+7. Optionally add **Notionist** from macOS **Edit Widgets**.
 
 Notionist accepts a regular database URL, a database ID, or a data-source ID. It reads any title property plus optional date and status/select properties; `Name`, `Date`, and `Status` are preferred when present. The widget refreshes about every 30 minutes; saving settings refreshes it immediately.
 
