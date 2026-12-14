@@ -10,10 +10,10 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			yj14ZidcEizUPRWgwk4sBE6bf2I=
+			hOFJHL66gnAdbUOhaHqwu/k4bRw=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"ca3d7866275c122cd43d15a0c24e2c044e9b7f62" or cdhash H"c3cb8863327c1d49bf88fd643dba8f0d6f9386fc"</string>
+			<string>cdhash H"84e1491cbeba82701d6d43a1687ab0bbf9386d1c" or cdhash H"020b3586ac34eb2c116186eaad8a0bebaf4c5060"</string>
 		</dict>
 	</dict>
 	<key>rules</key>

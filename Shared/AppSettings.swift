@@ -1,28 +1,42 @@
 import Foundation
 
 struct AppSettings: Codable, Equatable {
+    static let defaultTitle = "My Notion Tasks"
+
     var token: String
     var source: String
     var title: String
+    var hideCompleted: Bool
 
-    init(token: String = "", source: String = "", title: String = "My Notion Tasks") {
+    init(token: String = "", source: String = "", title: String = AppSettings.defaultTitle, hideCompleted: Bool = true) {
         self.token = token
         self.source = source
         self.title = title
+        self.hideCompleted = hideCompleted
+    }
+
+    // Older settings files have no `hideCompleted` key.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        token = try container.decodeIfPresent(String.self, forKey: .token) ?? ""
+        source = try container.decodeIfPresent(String.self, forKey: .source) ?? ""
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? Self.defaultTitle
+        hideCompleted = try container.decodeIfPresent(Bool.self, forKey: .hideCompleted) ?? true
     }
 
     var normalized: AppSettings {
-        AppSettings(
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AppSettings(
             token: token.trimmingCharacters(in: .whitespacesAndNewlines),
             source: NotionIdentifier.clean(source),
-            title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "My Notion Tasks"
-                : title.trimmingCharacters(in: .whitespacesAndNewlines)
+            title: trimmedTitle.isEmpty ? Self.defaultTitle : trimmedTitle,
+            hideCompleted: hideCompleted
         )
     }
 
     var isConfigured: Bool {
-        !normalized.token.isEmpty && !normalized.source.isEmpty
+        let value = normalized
+        return !value.token.isEmpty && NotionIdentifier.id(in: value.source) != nil
     }
 }
 
@@ -88,16 +102,22 @@ enum AppSettingsRepository {
 }
 
 enum NotionIdentifier {
+    private static let pattern = "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}"
+
+    /// Returns the first Notion ID (dashed or compact) found in a URL or raw ID.
+    static func id(in input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: pattern, options: .regularExpression) else { return nil }
+        return String(trimmed[range])
+    }
+
     /// Accepts an ID copied from Notion or a regular Notion database URL.
+    /// Strips query strings first so a `?v=<view id>` is never mistaken for the database.
     static func clean(_ input: String) -> String {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-
-        let expression = "(?i)[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-        guard let range = trimmed.range(of: expression, options: .regularExpression) else {
-            return trimmed
-        }
-        return String(trimmed[range])
+        let withoutQuery = trimmed.split(separator: "?", maxSplits: 1).first.map(String.init) ?? trimmed
+        return id(in: withoutQuery) ?? id(in: trimmed) ?? trimmed
     }
 }
 

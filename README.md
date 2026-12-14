@@ -6,24 +6,33 @@ Connect once in the app — no JSON files to edit, no rebuilds to switch databas
 
 ## Quick start
 
-The repository includes a ready-to-run universal app at [`App/Notionist.zip`](App/Notionist.zip). It runs on macOS 14 or later on Apple silicon and Intel Macs; Xcode is not required.
+The repository includes a ready-to-run universal app at [`App/Notionist.zip`](App/Notionist.zip). It runs on macOS 14 or later on Apple silicon and Intel Macs; Xcode is not required. On macOS 26 and later it uses Liquid Glass.
 
-1. Open Notionist directly.
+**1. Install the app**
 
 ```sh
-ditto -x -k App/Notionist.zip App/.
-xattr -cr App/Notionist.app
-lsregister -f App/Notionist.app
-open App/Notionist.app
+ditto -x -k App/Notionist.zip ~/Applications/
+xattr -cr ~/Applications/Notionist.app
+open ~/Applications/Notionist.app
 ```
 
-3. If macOS blocks the first launch, Control-click the app, choose **Open**, then confirm **Open**. The bundle is ad-hoc signed for local use, not notarized with a paid Apple Developer certificate.
-4. Create an internal integration at [Notion integrations](https://www.notion.so/my-integrations) and copy its token.
-5. In Notion, open your database, choose **Connections**, and add that integration.
-6. In Notionist, open **Settings**, paste the token and database URL (or ID), then choose **Save and refresh**.
-7. Optionally add **Notionist** from macOS **Edit Widgets**.
+If macOS blocks the first launch, Control-click the app, choose **Open**, then confirm. The bundle is ad-hoc signed for local use, not notarized.
 
-Notionist accepts a regular database URL, a database ID, or a data-source ID. It reads any title property plus optional date and status/select properties; `Name`, `Date`, and `Status` are preferred when present. The widget refreshes about every 30 minutes; saving settings refreshes it immediately.
+**2. Connect Notion (inside the app)**
+
+The app walks you through three steps and checks the connection before saving:
+
+1. **Create an integration** — the app links straight to Notion's integrations page. Copy the *Internal Integration Secret*.
+2. **Paste the secret** — use the *Paste* button.
+3. **Share & paste your database link** — in Notion, open the database → **•••** → **Connections** → add your integration, then **•••** → **Copy link** and paste it.
+
+Choose **Connect**. If something is wrong (bad secret, database not shared, a page link instead of a database), the app tells you exactly what to fix. The list title is filled in from your database name.
+
+**3. Add the widget**
+
+Right-click the desktop → **Edit Widgets** → search **Notionist** (small, medium, or large).
+
+Notionist accepts a database URL, a database ID, or a data-source ID. It reads any title property plus optional date (`Date`, `Due`, `Deadline`, …) and status/select properties. Completed tasks (status like *Done*, or a *Done* checkbox) are hidden by default — toggle this in **Settings** (⌘,). Click a task to open it in Notion. The widget refreshes about every 30 minutes and at midnight; ⌘R in the app refreshes both.
 
 ## Build from source
 

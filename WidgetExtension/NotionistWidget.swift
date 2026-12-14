@@ -2,120 +2,247 @@ import SwiftUI
 import WidgetKit
 
 struct NotionistEntry: TimelineEntry {
+    enum Message {
+        case notConfigured
+        case allClear
+        case error(String)
+    }
+
     let date: Date
     let title: String
+    /// Outstanding items in display order (overdue → upcoming → undated).
     let items: [TimelineItem]
-    let message: String?
+    let message: Message?
+
+    var overdueCount: Int { items.filter { $0.bucket(now: date) == .overdue }.count }
 }
 
 struct NotionistProvider: TimelineProvider {
     func placeholder(in context: Context) -> NotionistEntry {
-        NotionistEntry(
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: offset, to: today) ?? today }
+        return NotionistEntry(
             date: .now,
-            title: "My Notion Tasks",
+            title: AppSettings.defaultTitle,
             items: [
-                TimelineItem(id: "1", name: "Design review", date: .now, status: "In progress"),
-                TimelineItem(id: "2", name: "Ship the update", date: .now.addingTimeInterval(86_400), status: "Planned")
+                TimelineItem(id: "1", name: "Send weekly update", date: day(-1), status: "In progress"),
+                TimelineItem(id: "2", name: "Design review", date: day(0), status: "In progress"),
+                TimelineItem(id: "3", name: "Ship the update", date: day(1), status: "Not started"),
+                TimelineItem(id: "4", name: "Plan next sprint", date: day(3), status: "Planned"),
+                TimelineItem(id: "5", name: "Quarterly retro", date: day(9), status: "Planned"),
+                TimelineItem(id: "6", name: "Read later", date: nil, status: nil)
             ],
             message: nil
         )
     }
 
     func getSnapshot(in context: Context, completion: @escaping (NotionistEntry) -> Void) {
-        completion(placeholder(in: context))
+        if context.isPreview {
+            completion(placeholder(in: context))
+            return
+        }
+        Task { completion(await makeEntry()) }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NotionistEntry>) -> Void) {
         Task {
-            let settings = AppSettingsRepository.load()
-            let entry: NotionistEntry
-
-            if !settings.isConfigured {
-                entry = NotionistEntry(
-                    date: .now,
-                    title: settings.title,
-                    items: [],
-                    message: "Open Notionist to connect your workspace."
-                )
-            } else {
-                do {
-                    let allItems = try await NotionService().fetchTimelineItems(settings: settings)
-                    let selection = displayItems(from: allItems, for: context.family)
-                    entry = NotionistEntry(
-                        date: .now,
-                        title: settings.title,
-                        items: selection,
-                        message: selection.isEmpty ? "No tasks found." : nil
-                    )
-                } catch {
-                    entry = NotionistEntry(
-                        date: .now,
-                        title: settings.title,
-                        items: [],
-                        message: error.userMessage
-                    )
-                }
-            }
-
-            let refresh = Calendar.current.date(byAdding: .minute, value: 30, to: .now) ?? .now.addingTimeInterval(1_800)
-            completion(Timeline(entries: [entry], policy: .after(refresh)))
+            let entry = await makeEntry()
+            // Refresh every 30 minutes, and right after midnight so "Today" stays correct.
+            let calendar = Calendar.current
+            let halfHour = calendar.date(byAdding: .minute, value: 30, to: .now) ?? .now.addingTimeInterval(1_800)
+            let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: .now)) ?? halfHour
+            completion(Timeline(entries: [entry], policy: .after(min(halfHour, midnight.addingTimeInterval(60)))))
         }
     }
 
-    private func displayItems(from items: [TimelineItem], for family: WidgetFamily) -> [TimelineItem] {
-        let upcoming = items.filter { item in
-            guard let date = item.date else { return true }
-            return date >= Calendar.current.startOfDay(for: .now)
+    private func makeEntry() async -> NotionistEntry {
+        let settings = AppSettingsRepository.load()
+        guard settings.isConfigured else {
+            return NotionistEntry(date: .now, title: settings.title, items: [], message: .notConfigured)
         }
-        let limit = family == .systemLarge ? 8 : 4
-        if !upcoming.isEmpty {
-            return Array(upcoming.prefix(limit))
+
+        do {
+            let items = try await NotionService().fetchTimelineItems(settings: settings).actionable()
+            return NotionistEntry(
+                date: .now,
+                title: settings.title,
+                items: items,
+                message: items.isEmpty ? .allClear : nil
+            )
+        } catch {
+            return NotionistEntry(date: .now, title: settings.title, items: [], message: .error(error.userMessage))
         }
-        return Array(items.suffix(limit).reversed())
     }
 }
 
+// MARK: - Views
+
 struct NotionistWidgetView: View {
+    @Environment(\.widgetFamily) private var family
     let entry: NotionistEntry
 
+    private var limit: Int {
+        switch family {
+        case .systemSmall: return 3
+        case .systemMedium: return 4
+        default: return 8
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(entry.title)
-                .font(.headline)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: family == .systemSmall ? 6 : 8) {
+            header
 
             if let message = entry.message {
-                Spacer()
-                Text(message)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer()
+                messageView(message)
             } else {
-                ForEach(entry.items) { item in
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Circle()
-                            .fill(.tint)
-                            .frame(width: 6, height: 6)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name)
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                            Text(metadata(for: item))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                let visible = Array(entry.items.prefix(limit))
+                VStack(alignment: .leading, spacing: family == .systemLarge ? 7 : 5) {
+                    ForEach(visible) { item in
+                        row(for: item)
                     }
                 }
                 Spacer(minLength: 0)
+                if entry.items.count > visible.count {
+                    Text("+\(entry.items.count - visible.count) more")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
             }
         }
-        .widgetURL(URL(string: "notionist://settings"))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .widgetURL(URL(string: entry.message == nil ? "notionist://tasks" : "notionist://settings"))
     }
 
-    private func metadata(for item: TimelineItem) -> String {
-        let date = item.date?.formatted(.dateTime.month(.abbreviated).day())
-        return [date, item.status].compactMap { $0 }.joined(separator: " • ")
+    private var header: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checklist")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+                .widgetAccentable()
+            Text(entry.title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if entry.overdueCount > 0 {
+                badge("\(entry.overdueCount)", systemImage: "exclamationmark", tint: .orange)
+            } else if !entry.items.isEmpty {
+                badge("\(entry.items.count)", systemImage: nil, tint: .accentColor)
+            }
+        }
+    }
+
+    private func badge(_ text: String, systemImage: String?, tint: Color) -> some View {
+        HStack(spacing: 2) {
+            if let systemImage { Image(systemName: systemImage) }
+            Text(text)
+        }
+        .font(.caption2.weight(.bold))
+        .monospacedDigit()
+        .foregroundStyle(tint)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(tint.opacity(0.18), in: Capsule())
+        .widgetAccentable()
+    }
+
+    @ViewBuilder
+    private func row(for item: TimelineItem) -> some View {
+        let content = WidgetRow(item: item, now: entry.date, family: family)
+        if let url = item.url {
+            Link(destination: url) { content }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private func messageView(_ message: NotionistEntry.Message) -> some View {
+        Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 4) {
+            switch message {
+            case .notConfigured:
+                Label("Not connected", systemImage: "link.badge.plus")
+                    .font(.subheadline.weight(.semibold))
+                Text("Open Notionist to connect your database.")
+            case .allClear:
+                Label("All clear", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.green)
+                Text("Nothing due. Enjoy the calm.")
+            case let .error(text):
+                Label("Couldn’t refresh", systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text(text).lineLimit(3)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        Spacer(minLength: 0)
+    }
+}
+
+private struct WidgetRow: View {
+    let item: TimelineItem
+    let now: Date
+    let family: WidgetFamily
+
+    var body: some View {
+        let bucket = item.bucket(now: now)
+        HStack(alignment: family == .systemSmall ? .top : .center, spacing: 7) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(bucket.tint)
+                .frame(width: 3, height: family == .systemLarge && item.status != nil ? 26 : 14)
+                .widgetAccentable()
+
+            if family == .systemSmall {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.name)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    if let label = item.dateLabel(now: now) {
+                        Text(label)
+                            .font(.caption2)
+                            .foregroundStyle(bucket == .overdue ? Color.orange : Color.secondary)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.name)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    if family == .systemLarge, let status = item.status {
+                        Text(status)
+                            .font(.caption2)
+                            .foregroundStyle(StatusPalette.color(for: status))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 6)
+                if let label = item.dateLabel(now: now) {
+                    Text(label)
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(bucket == .overdue ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+}
+
+private struct WidgetBackground: View {
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.fill.tertiary)
+            LinearGradient(
+                colors: [Color.accentColor.opacity(0.22), Color.purple.opacity(0.08), .clear],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
     }
 }
 
@@ -123,11 +250,11 @@ struct NotionistWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: NotionistWidgetKind.value, provider: NotionistProvider()) { entry in
             NotionistWidgetView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
+                .containerBackground(for: .widget) { WidgetBackground() }
         }
         .configurationDisplayName("Notionist")
-        .description("Upcoming work from your Notion database.")
-        .supportedFamilies([.systemMedium, .systemLarge])
+        .description("Overdue and upcoming work from your Notion database.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
 
